@@ -10,6 +10,7 @@ This file only builds and starts the app. The real work lives in:
     routes/pages.py      login page, dashboard page, summary numbers
     routes/shortener.py  3B.1  URL shortener with click tracking
     routes/messaging.py  3B.2  simulated SMS dispatcher
+    routes/mailer.py     3B.2  email sending (Brevo API, or simulated)
     routes/fake_data.py  3B.3  fake data generator (11 fields, stored in SQLite)
 
 Run:  python app.py   ->  http://127.0.0.1:5000

@@ -1,5 +1,10 @@
-"""Small reusable Tkinter widgets shared by the tabs."""
+"""Small reusable Tkinter helpers shared by the tabs."""
+import queue
+import threading
+import tkinter as tk
 from tkinter import ttk
+
+from .db import connect
 
 
 def make_table(parent, columns, widths):
@@ -30,3 +35,59 @@ def set_columns(tree, columns, widths):
     for key, heading in columns:
         tree.heading(key, text=heading)
         tree.column(key, width=widths.get(key, 120), anchor="w")
+
+
+class Worker:
+    """Run `job(db)` on a background thread so a slow network call never freezes the window.
+
+    SQLite connections cannot be shared between threads, so the job gets its own connection.
+    Tkinter widgets may only be touched on the main thread, so the thread leaves its outcome in a
+    queue and the widget's after() loop picks it up there, then calls on_done(result) for a
+    result or on_failed(message) for an exception.
+    """
+    POLL_MS = 50
+
+    def __init__(self, widget, job, on_done, on_failed):
+        self.widget, self.job = widget, job
+        self.on_done, self.on_failed = on_done, on_failed
+        self._outcome = queue.Queue()
+        self._thread = threading.Thread(target=self._run, daemon=True)
+
+    def start(self):
+        self._thread.start()
+        self.widget.after(self.POLL_MS, self._poll)
+
+    def is_running(self):
+        return self._thread.is_alive()
+
+    def wait(self, timeout=30):
+        """Block until the job has finished (used on log out and close, so a send is never cut off)."""
+        self._thread.join(timeout)
+
+    def _run(self):
+        db = None
+        try:
+            db = connect()
+            result = self.job(db)
+            db.commit()
+            self._outcome.put(("done", result))
+        except Exception as exc:                    # shown to the user, not swallowed
+            if db is not None:
+                db.rollback()
+            self._outcome.put(("failed", str(exc)))
+        finally:
+            if db is not None:
+                db.close()
+
+    def _poll(self):
+        try:
+            if not self.widget.winfo_exists():      # the tab was closed (log out) while the job ran
+                return
+            try:
+                kind, value = self._outcome.get_nowait()
+            except queue.Empty:
+                self.widget.after(self.POLL_MS, self._poll)
+                return
+            (self.on_done if kind == "done" else self.on_failed)(value)
+        except tk.TclError:                         # the whole window was closed
+            return

@@ -28,6 +28,7 @@
     <button class="tab active" data-tab="urlPanel" role="tab">URL Shortener</button>
     <button class="tab" data-tab="fakePanel" role="tab">Fake Data Generator</button>
     <button class="tab" data-tab="smsPanel" role="tab">SMS &amp; Messaging</button>
+    <button class="tab" data-tab="emailPanel" role="tab">Email</button>
   </nav>
 
   <!-- ========== URL SHORTENER ========== -->
@@ -184,6 +185,53 @@
         <table>
           <thead><tr><th>#</th><th>Recipient</th><th>Message</th><th>Segments</th><th>Status</th><th>Queued</th><th>Finished</th><th>Reason</th></tr></thead>
           <tbody id="logRows"></tbody>
+        </table>
+      </div>
+    </div>
+  </section>
+
+  <!-- ========== EMAIL ========== -->
+  <section id="emailPanel" class="panel">
+    <div class="card">
+      <h2>Send an email</h2>
+      <div class="hint" id="emailMode" style="margin-bottom:12px"></div>
+      <form id="emailForm">
+        <div class="field" style="margin-bottom:12px">
+          <label for="emailTo">To</label>
+          <input id="emailTo" type="email" placeholder="name@example.com" maxlength="254" required>
+        </div>
+        <div class="field" style="margin-bottom:12px">
+          <label for="emailSubject">Subject</label>
+          <input id="emailSubject" maxlength="200" required>
+        </div>
+        <div class="field" style="margin-bottom:12px">
+          <label for="emailBody">Message</label>
+          <textarea id="emailBody" rows="6" maxlength="5000" required></textarea>
+          <div class="hint" id="emailCounter">0/5000 characters (plain text)</div>
+        </div>
+        <button type="submit">Send email</button>
+        <div class="msg" id="emailMsg" role="status"></div>
+      </form>
+    </div>
+
+    <div class="card">
+      <h2>Email log</h2>
+      <div class="toolbar">
+        <label for="emailFilter" style="margin:0">Status</label>
+        <select id="emailFilter">
+          <option value="">All</option>
+          <option value="sent">Sent</option>
+          <option value="failed">Failed</option>
+          <option value="simulated">Simulated</option>
+          <option value="queued">Queued</option>
+        </select>
+        <button class="secondary small" id="refreshEmails">Refresh</button>
+        <span class="hint">"Sent" means Brevo accepted the email; it can still land in spam.</span>
+      </div>
+      <div class="table-scroll">
+        <table>
+          <thead><tr><th>#</th><th>Recipient</th><th>Subject</th><th>Status</th><th>Via</th><th>Queued</th><th>Reason</th></tr></thead>
+          <tbody id="emailRows"></tbody>
         </table>
       </div>
     </div>

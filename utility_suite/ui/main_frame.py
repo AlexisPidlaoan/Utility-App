@@ -3,6 +3,7 @@ import tkinter as tk
 from tkinter import ttk
 
 from .tabs.fake_data import FakeDataTab
+from .tabs.mail import EmailTab
 from .tabs.shortener import ShortenerTab
 from .tabs.sms import SmsTab
 
@@ -11,7 +12,8 @@ class MainFrame(ttk.Frame):
     STATS = (("Links", "SELECT COUNT(*) FROM urls WHERE user_id = ?"),
              ("Clicks", "SELECT COALESCE(SUM(clicks), 0) FROM urls WHERE user_id = ?"),
              ("Records", "SELECT COUNT(*) FROM fake_records WHERE user_id = ?"),
-             ("Messages", "SELECT COUNT(*) FROM message_logs WHERE user_id = ?"))
+             ("Messages", "SELECT COUNT(*) FROM message_logs WHERE user_id = ?"),
+             ("Emails", "SELECT COUNT(*) FROM email_logs WHERE user_id = ?"))
 
     def __init__(self, master, db, user_id, username, on_logout):
         super().__init__(master, padding=8)
@@ -29,9 +31,11 @@ class MainFrame(ttk.Frame):
         self.shortener = ShortenerTab(notebook, db, user_id, self.update_summary)
         self.fake = FakeDataTab(notebook, db, user_id, self.update_summary)
         self.sms = SmsTab(notebook, db, user_id, self.update_summary)
+        self.email = EmailTab(notebook, db, user_id, self.update_summary)
         notebook.add(self.shortener, text="URL Shortener")
         notebook.add(self.fake, text="Fake Data")
         notebook.add(self.sms, text="SMS & Messaging")
+        notebook.add(self.email, text="Email")
         notebook.bind("<<NotebookTabChanged>>", lambda _e: self.refresh_all())
         self.update_summary()
 
@@ -44,3 +48,8 @@ class MainFrame(ttk.Frame):
         # Bulk send needs the latest records and a browser visit changes click counts.
         self.shortener.refresh()
         self.update_summary()
+
+    def shutdown(self):
+        """Wait for a send in progress (SMS or email) so it is never cut off when the screen closes."""
+        for tab in (self.sms, self.email):
+            tab.shutdown()

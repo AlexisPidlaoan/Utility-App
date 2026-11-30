@@ -73,6 +73,15 @@ def _restore_old_fake_records(conn):
         conn.execute("DROP TABLE fake_records_old")
 
 
+def _add_message_provider_columns(conn):
+    """Databases made before real SMS existed lack the provider columns; add them in place."""
+    names = {row[1] for row in conn.execute("PRAGMA table_info(message_logs)")}
+    if "provider" not in names:
+        conn.execute("ALTER TABLE message_logs ADD COLUMN provider TEXT NOT NULL DEFAULT 'simulated'")
+    if "provider_id" not in names:
+        conn.execute("ALTER TABLE message_logs ADD COLUMN provider_id TEXT")
+
+
 def init_db(path):
     """Create the tables from schema.sql if they do not exist yet (and upgrade an old fake_records table)."""
     _move_legacy_database(path)
@@ -81,6 +90,7 @@ def init_db(path):
     with open(SCHEMA_FILE, "r", encoding="utf-8") as f:
         conn.executescript(f.read())
     _restore_old_fake_records(conn)
+    _add_message_provider_columns(conn)
     conn.commit()
     conn.close()
 

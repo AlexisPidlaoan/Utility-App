@@ -96,6 +96,7 @@ a { color: var(--accent); }
 .badge.failed { background: var(--bad-bg); color: var(--bad); }
 .badge.sent { background: var(--info-bg); color: var(--accent-dark); }
 .badge.queued { background: var(--warn-bg); color: var(--warn); }
+.badge.simulated { background: var(--warn-bg); color: var(--warn); }
 
 .toolbar { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; margin: 12px 0; }
 .toolbar .spacer { flex: 1; }

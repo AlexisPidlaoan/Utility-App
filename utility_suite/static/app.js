@@ -237,5 +237,51 @@ $('bulkForm').addEventListener('submit', async e => {
 $('statusFilter').addEventListener('change', () => loadLog().catch(() => {}));
 $('refreshLog').addEventListener('click', () => loadLog().catch(() => {}));
 
+// ---------- Email ----------
+function updateEmailCounter() {
+  $('emailCounter').textContent = `${$('emailBody').value.length}/5000 characters (plain text)`;
+}
+$('emailBody').addEventListener('input', updateEmailCounter);
+
+async function loadEmails() {
+  const status = $('emailFilter').value;
+  const data = await api('/api/email' + (status ? `?status=${encodeURIComponent(status)}` : ''));
+  $('emailMode').textContent = data.mode === 'live'
+    ? `Mode: LIVE. Emails are really sent through Brevo (${data.sent_today} of ${data.daily_limit} real emails used today).`
+    : 'Mode: SIMULATED. No real email is sent until the server has Brevo settings (BREVO_API_KEY and BREVO_SENDER_EMAIL).';
+  const rows = data.emails.map(m => h('tr', {},
+    h('td', {}, String(m.id)),
+    h('td', { class: 'nowrap' }, m.recipient),
+    h('td', { class: 'clip', title: m.subject }, m.subject),
+    h('td', {}, h('span', { class: 'badge ' + m.status }, m.status)),
+    h('td', {}, m.provider),
+    h('td', { class: 'nowrap' }, fmtTime(m.queued_at)),
+    h('td', {}, m.failure_reason || '')));
+  fillRows($('emailRows'), rows, 7, 'No emails yet.');
+}
+
+$('emailForm').addEventListener('submit', async e => {
+  e.preventDefault();
+  try {
+    const data = await api('/api/email/send', {
+      method: 'POST',
+      body: JSON.stringify({ recipient: $('emailTo').value, subject: $('emailSubject').value, message: $('emailBody').value })
+    });
+    if (data.status === 'failed') {
+      show('emailMsg', `Failed: ${data.failure_reason}`, false);
+    } else {
+      show('emailMsg', data.status === 'sent' ? `Sent to ${data.recipient} (accepted by Brevo)`
+                                              : `Simulated: logged for ${data.recipient}, nothing was sent`, true);
+      $('emailSubject').value = '';
+      $('emailBody').value = '';
+      updateEmailCounter();
+    }
+    await loadEmails();
+  } catch (err) { show('emailMsg', err.message, false); }
+});
+
+$('emailFilter').addEventListener('change', () => loadEmails().catch(() => {}));
+$('refreshEmails').addEventListener('click', () => loadEmails().catch(() => {}));
+
 // ---------- Initial load ----------
-Promise.all([refreshStats(), loadUrls(), loadFake(), loadLog()]).catch(() => {});
+Promise.all([refreshStats(), loadUrls(), loadFake(), loadLog(), loadEmails()]).catch(() => {});

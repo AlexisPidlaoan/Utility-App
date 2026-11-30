@@ -1,10 +1,16 @@
-"""3B.2  SMS & messaging dispatcher (simulated: no real SMS is sent)."""
+"""3B.2  SMS & messaging dispatcher.
+
+Single sends go out for real through Twilio when credentials are set (see sms_provider.py);
+otherwise they use the simulator. Bulk sends to the generated fake contacts are ALWAYS simulated:
+those numbers are random and could belong to real people.
+"""
 import math
 import random
 import re
 
 from flask import Blueprint, jsonify, request
 
+import sms_provider
 from database import get_db
 from helpers import api_error, current_user_id, json_body, login_required
 
@@ -54,7 +60,7 @@ def personalize(template, contact):
 
 # Sending
 def simulate_carrier(number):
-    """Stand-in for a real provider (e.g. Twilio). Replace this function to go live."""
+    """Stand-in for a real provider (e.g. Twilio). Used when no real SMS provider is configured."""
     if number.endswith("0000"):
         return "failed", "Simulated carrier rejection"
     if random.random() < FAILURE_RATE:
@@ -73,11 +79,30 @@ def load_bulk_contacts(db, user_id):
         f"ORDER BY id DESC LIMIT {BULK_LIMIT}", (user_id,)).fetchall()
 
 
-def dispatch_message(db, user_id, number, body):
-    """queued -> sent -> delivered/failed, with a timestamp stored at each stage."""
+def dispatch_message(db, user_id, number, body, live=True):
+    """Send one message and log it. Returns (status, failure_reason).
+
+    live=True and Twilio configured -> a real text; the log row stores the Twilio SID.
+    Otherwise -> the simulator, with queued -> sent -> delivered/failed timestamps.
+    """
+    segments = sms_segments(body)
+    if live and sms_provider.is_configured():
+        cur = db.execute(
+            "INSERT INTO message_logs (user_id, recipient, message_body, segments, status, provider) "
+            "VALUES (?, ?, ?, ?, 'queued', 'twilio')", (user_id, number, body, segments))
+        message_id = cur.lastrowid
+        db.commit()            # free the write lock: the network call below can take seconds
+        result = sms_provider.send_sms(number, body)
+        db.execute(
+            "UPDATE message_logs SET status = ?, failure_reason = ?, provider_id = ?, "
+            "sent_at = CASE WHEN ? = 'failed' THEN NULL ELSE CURRENT_TIMESTAMP END, "
+            "finished_at = CASE WHEN ? = 'sent' THEN NULL ELSE CURRENT_TIMESTAMP END WHERE id = ?",
+            (result.status, result.reason, result.provider_id, result.status, result.status, message_id))
+        return result.status, result.reason
+
     cur = db.execute(
         "INSERT INTO message_logs (user_id, recipient, message_body, segments, status) "
-        "VALUES (?, ?, ?, ?, 'queued')", (user_id, number, body, sms_segments(body)))
+        "VALUES (?, ?, ?, ?, 'queued')", (user_id, number, body, segments))
     message_id = cur.lastrowid
 
     db.execute("UPDATE message_logs SET status = 'sent', sent_at = CURRENT_TIMESTAMP WHERE id = ?",
@@ -86,6 +111,26 @@ def dispatch_message(db, user_id, number, body):
     db.execute("UPDATE message_logs SET status = ?, failure_reason = ?, "
                "finished_at = CURRENT_TIMESTAMP WHERE id = ?", (status, reason, message_id))
     return status, reason
+
+
+def refresh_statuses(db, user_id):
+    """Ask Twilio about this user's real messages that are still 'sent'. Returns how many changed."""
+    rows = db.execute(
+        "SELECT id, provider_id FROM message_logs WHERE user_id = ? AND provider = 'twilio' "
+        "AND status IN ('queued', 'sent') AND provider_id IS NOT NULL ORDER BY id DESC LIMIT 50",
+        (user_id,)).fetchall()
+    changed = 0
+    for row in rows:
+        result = sms_provider.fetch_status(row["provider_id"])
+        if result is None or result.status == "sent":
+            continue
+        db.execute("UPDATE message_logs SET status = ?, failure_reason = ?, "
+                   "finished_at = CURRENT_TIMESTAMP WHERE id = ?",
+                   (result.status, result.reason, row["id"]))
+        changed += 1
+    db.commit()
+    return changed
+
 
 # Route
 @bp.post("/api/messages/send")
@@ -105,7 +150,8 @@ def send_message():
     status, reason = dispatch_message(db, current_user_id(), number, body)
     db.commit()
     return jsonify(success=True, recipient=number, status=status, failure_reason=reason,
-                   segments=sms_segments(body)), 201
+                   segments=sms_segments(body),
+                   provider="twilio" if sms_provider.is_configured() else "simulated"), 201
 
 
 @bp.post("/api/messages/bulk")
@@ -130,11 +176,20 @@ def bulk_send():
             summary["skipped"] += 1
             continue
         body = personalize(template, contact)[:MAX_MESSAGE_LEN]
-        status, _reason = dispatch_message(db, user_id, number, body)
+        status, _reason = dispatch_message(db, user_id, number, body, live=False)
         summary["attempted"] += 1
         summary[status] += 1
     db.commit()
     return jsonify(success=True, **summary), 201
+
+
+@bp.post("/api/messages/refresh")
+@login_required
+def refresh_message_statuses():
+    """Update 'sent' messages with Twilio's latest delivery status."""
+    if not sms_provider.is_configured():
+        return api_error("Real SMS is not configured", 400)
+    return jsonify(success=True, updated=refresh_statuses(get_db(), current_user_id()))
 
 
 @bp.get("/api/messages")
@@ -145,7 +200,7 @@ def list_messages():
         return api_error("Invalid status filter", 400)
 
     query = ("SELECT id, recipient, message_body, segments, status, failure_reason, "
-             "queued_at, sent_at, finished_at FROM message_logs WHERE user_id = ?")
+             "provider, queued_at, sent_at, finished_at FROM message_logs WHERE user_id = ?")
     params = [current_user_id()]
     if status:
         query += " AND status = ?"

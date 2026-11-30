@@ -57,7 +57,7 @@ CREATE TABLE IF NOT EXISTS fake_records (
 );
 CREATE INDEX IF NOT EXISTS idx_fake_user ON fake_records(user_id);
 
--- ---------- 3B.2 SMS & Messaging Dispatcher (simulated) ----------
+-- ---------- 3B.2 SMS & Messaging Dispatcher (simulated, or real through Twilio) ----------
 CREATE TABLE IF NOT EXISTS message_logs (
     id             INTEGER PRIMARY KEY AUTOINCREMENT,
     user_id        INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
@@ -69,6 +69,25 @@ CREATE TABLE IF NOT EXISTS message_logs (
     failure_reason TEXT,
     queued_at      TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
     sent_at        TIMESTAMP,
-    finished_at    TIMESTAMP                  -- delivered or failed time
+    finished_at    TIMESTAMP,                 -- delivered or failed time
+    provider       TEXT NOT NULL DEFAULT 'simulated',   -- 'simulated' or 'twilio'
+    provider_id    TEXT                       -- provider's message id (Twilio SID), for status lookups
 );
 CREATE INDEX IF NOT EXISTS idx_msg_user ON message_logs(user_id);
+
+-- ---------- 3B.2 Email (real through Brevo when configured, otherwise simulated) ----------
+CREATE TABLE IF NOT EXISTS email_logs (
+    id             INTEGER PRIMARY KEY AUTOINCREMENT,
+    user_id        INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    recipient      TEXT NOT NULL,
+    subject        TEXT NOT NULL,
+    body           TEXT NOT NULL,
+    status         TEXT NOT NULL DEFAULT 'queued'
+                   CHECK (status IN ('queued', 'sent', 'failed', 'simulated')),
+    failure_reason TEXT,
+    provider       TEXT NOT NULL DEFAULT 'simulated',   -- 'brevo' or 'simulated'
+    provider_id    TEXT,                                -- Brevo messageId
+    queued_at      TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+    finished_at    TIMESTAMP
+);
+CREATE INDEX IF NOT EXISTS idx_email_user ON email_logs(user_id);

@@ -28,6 +28,8 @@ class App(tk.Tk):
 
     def _swap(self, frame):
         if self.current is not None:
+            if hasattr(self.current, "shutdown"):
+                self.current.shutdown()         # waits for any running background send
             self.current.destroy()
         self.current = frame
         frame.pack(fill="both", expand=True)
@@ -39,6 +41,8 @@ class App(tk.Tk):
         self._swap(MainFrame(self, self.db, user_id, username, self.show_login))
 
     def close(self):
+        if self.current is not None and hasattr(self.current, "shutdown"):
+            self.current.shutdown()
         if self.server is not None:
             self.server.shutdown()
         self.db.close()
