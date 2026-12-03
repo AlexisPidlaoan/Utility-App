@@ -85,9 +85,33 @@ CREATE TABLE IF NOT EXISTS email_logs (
     status         TEXT NOT NULL DEFAULT 'queued'
                    CHECK (status IN ('queued', 'sent', 'failed', 'simulated')),
     failure_reason TEXT,
-    provider       TEXT NOT NULL DEFAULT 'simulated',   -- 'brevo' or 'simulated'
+    provider       TEXT NOT NULL DEFAULT 'simulated',   -- 'brevo', 'smtp' or 'simulated'
     provider_id    TEXT,                                -- Brevo messageId
     queued_at      TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
     finished_at    TIMESTAMP
 );
 CREATE INDEX IF NOT EXISTS idx_email_user ON email_logs(user_id);
+
+-- Files attached to an email. The file itself (data) is kept only while the email has not been sent,
+-- so a failed email can be resent with its files; once it is sent, data is set to NULL and only the
+-- name and size remain for the log.
+CREATE TABLE IF NOT EXISTS email_attachments (
+    id           INTEGER PRIMARY KEY AUTOINCREMENT,
+    email_id     INTEGER NOT NULL REFERENCES email_logs(id) ON DELETE CASCADE,
+    filename     TEXT NOT NULL,
+    content_type TEXT NOT NULL,
+    size         INTEGER NOT NULL,
+    data         BLOB
+);
+CREATE INDEX IF NOT EXISTS idx_email_attach ON email_attachments(email_id);
+
+-- Saved email templates (a reusable subject and message), private to each user.
+CREATE TABLE IF NOT EXISTS email_templates (
+    id         INTEGER PRIMARY KEY AUTOINCREMENT,
+    user_id    INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    name       TEXT NOT NULL COLLATE NOCASE,
+    subject    TEXT NOT NULL,
+    body       TEXT NOT NULL,
+    created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+    UNIQUE (user_id, name)
+);

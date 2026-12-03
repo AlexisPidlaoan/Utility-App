@@ -1,147 +1,156 @@
-"""Email delivery via Gmail SMTP (when configured) or Brevo's REST API.
+"""Real email delivery. Two providers, both configured only through the `.env` file:
 
-Loads `SIA-Project/.env` (one directory above `BASE_DIR`) without overriding existing
-environment variables. If `SMTP_USER` and `SMTP_APP_PASSWORD` are set in the environment
-(or `.env`), `send_email()` sends through Gmail SMTP (`smtp.gmail.com` by default).
-Otherwise it falls back to Brevo (`BREVO_API_KEY` + `BREVO_SENDER_EMAIL` or
-`email_settings.json`). If neither is configured, `send_email()` returns a failed
-`SendResult` and `routes/mailer.py` logs the attempt as simulated.
+  Brevo (an email API, free plan: 300 a day, no domain needed; this is the REST API provider)
+      BREVO_API_KEY          xkeysib-...   (Brevo > SMTP & API > API keys)
+      BREVO_SENDER_EMAIL     a sender you verified in Brevo
+
+  Gmail SMTP (free, no API; needs 2-Step Verification and a 16-character App Password)
+      SMTP_USER              your Gmail address
+      SMTP_APP_PASSWORD      the App Password (spaces are ignored)
+      SMTP_HOST, SMTP_PORT   optional, default smtp.gmail.com and 587 (465 uses SSL)
+
+  Optional for both:
+      EMAIL_SENDER_NAME      shown as the From name
+      EMAIL_PROVIDER         "brevo" or "smtp". Only needed when both are configured; if you set
+                             neither, Brevo is used first.
+
+Attachments (documents, images, archives, audio, video...) are supported by both providers; see
+ALLOWED_EXTENSIONS and the size limits below. SendResult.reason holds the technical detail of a failure
+for the server log only: routes/mailer.py never shows it to a user.
+
+Nothing is sent for real until one provider is complete; until then the app only simulates sending
+(routes/mailer.py logs the email as "simulated"). The values are never shown in the application.
+To add another provider, add a branch to `send_email()`; it returns a SendResult.
 """
+import base64
 import json
+import mimetypes
 import os
 import smtplib
 import urllib.error
 import urllib.request
 from dataclasses import dataclass
 from email.message import EmailMessage
-from pathlib import Path
 
-from dotenv import load_dotenv
-
-from config import BASE_DIR
-
-# Load SIA-Project/.env (parent of utility_suite) so secrets stay out of the repo.
-load_dotenv(Path(__file__).resolve().parent.parent / ".env", override=False)
-
-SETTINGS_FILE = os.path.join(BASE_DIR, "email_settings.json")
 TIMEOUT_SECONDS = 15
+LABELS = {"brevo": "Brevo API", "smtp": "Gmail SMTP"}
 
-KEYS = ("api_key", "sender_email", "sender_name")
-ENV_NAMES = {
-    "api_key": "BREVO_API_KEY",
-    "sender_email": "BREVO_SENDER_EMAIL",
-    "sender_name": "BREVO_SENDER_NAME",
-}
+# File types Brevo's transactional API accepts (it rejects anything else, e.g. .exe, .js, .bat).
+# Gmail would refuse the executable types too, so one list serves both providers.
+ALLOWED_EXTENSIONS = frozenset(
+    "xlsx xls xlsm ods docx docm doc csv pdf txt gif jpg jpeg png tif tiff rtf bmp cgm css shtml html htm "
+    "zip xml ppt pptx tar ez ics mobi msg pub eps odt mp3 m4a m4v wma ogg flac wav aif aifc aiff mp4 mov "
+    "avi mkv mpeg mpg wmv pkpass".split())
+
+
+@dataclass
+class Attachment:
+    filename: str
+    data: bytes
+    content_type: str = ""          # guessed from the file name when empty; never trusted from the browser
+
+    def mime(self):
+        guess = self.content_type or mimetypes.guess_type(self.filename)[0] or "application/octet-stream"
+        maintype, _, subtype = guess.partition("/")
+        return (maintype or "application", subtype or "octet-stream")
 
 
 @dataclass
 class SendResult:
     status: str                     # sent / failed
     reason: str = None              # failure text, if any
-    provider_id: str = None         # Brevo messageId (or None for SMTP)
+    provider_id: str = None         # Brevo messageId (None for SMTP)
 
 
-# ---------- settings ----------
-def settings_path():
-    return os.environ.get("EMAIL_SETTINGS_FILE", SETTINGS_FILE)
+# ---------- settings (environment only) ----------
+def _env(name, default=""):
+    return os.environ.get(name, default).strip()
 
 
-def _read_file():
-    try:
-        with open(settings_path(), encoding="utf-8") as f:
-            data = json.load(f)
-    except (OSError, ValueError):
-        return {}
-    return data if isinstance(data, dict) else {}
+def _sender_name():
+    return _env("EMAIL_SENDER_NAME") or _env("BREVO_SENDER_NAME")
 
 
-def load_settings():
-    """Merged Brevo settings: file first, then environment variables on top."""
-    data = _read_file()
-    values = {key: str(data.get(key) or "").strip() for key in KEYS}
-    for key, env_name in ENV_NAMES.items():
-        if os.environ.get(env_name, "").strip():
-            values[key] = os.environ[env_name].strip()
-    return values
-
-
-def save_settings(values):
-    """Write the settings file readable by the owner only (it holds the API key)."""
-    clean = {key: str(values.get(key) or "").strip() for key in KEYS}
-    fd = os.open(settings_path(), os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
-    with os.fdopen(fd, "w", encoding="utf-8") as f:
-        json.dump(clean, f, indent=2)
-
-
-def clear_settings():
-    try:
-        os.remove(settings_path())
-    except FileNotFoundError:
-        pass
+def _brevo_settings():
+    return {"api_key": _env("BREVO_API_KEY"), "sender_email": _env("BREVO_SENDER_EMAIL"),
+            "sender_name": _sender_name()}
 
 
 def _smtp_settings():
-    host = os.environ.get("SMTP_HOST", "smtp.gmail.com").strip() or "smtp.gmail.com"
-    port_raw = os.environ.get("SMTP_PORT", "587").strip() or "587"
-    user = os.environ.get("SMTP_USER", "").strip()
-    # Strip spaces in case the 16-char Google App Password was pasted in 4x4 groups.
-    app_password = os.environ.get("SMTP_APP_PASSWORD", "").replace(" ", "").strip()
     try:
-        port = int(port_raw)
+        port = int(_env("SMTP_PORT", "587") or "587")
     except ValueError:
         port = 587
-    return {
-        "host": host,
-        "port": port,
-        "user": user,
-        "app_password": app_password,
-    }
+    return {"host": _env("SMTP_HOST", "smtp.gmail.com") or "smtp.gmail.com", "port": port,
+            "user": _env("SMTP_USER"),
+            # a Google App Password is often pasted in groups of four letters: drop the spaces
+            "app_password": os.environ.get("SMTP_APP_PASSWORD", "").replace(" ", "").strip(),
+            "sender_name": _sender_name()}
 
 
-def _is_smtp_configured(smtp_cfg=None):
-    cfg = smtp_cfg or _smtp_settings()
-    return bool(cfg["user"] and cfg["app_password"])
-
-
-def is_configured(settings=None):
-    if _is_smtp_configured():
-        return True
-    s = settings or load_settings()
+def _brevo_ready():
+    s = _brevo_settings()
     return bool(s["api_key"] and s["sender_email"])
 
 
+def _smtp_ready():
+    s = _smtp_settings()
+    return bool(s["user"] and s["app_password"])
+
+
+def active_provider():
+    """"brevo", "smtp", or None when nothing is configured (the app then simulates)."""
+    ready = {"brevo": _brevo_ready(), "smtp": _smtp_ready()}
+    choice = _env("EMAIL_PROVIDER").lower()
+    if choice in ready:                              # an explicit choice is never silently replaced
+        return choice if ready[choice] else None
+    for name in ("brevo", "smtp"):
+        if ready[name]:
+            return name
+    return None
+
+
+def is_configured():
+    return active_provider() is not None
+
+
+def provider_label():
+    """Human name of the active provider ("Brevo API", "Gmail SMTP") or None. Never a secret."""
+    return LABELS.get(active_provider())
+
+
 # ---------- Gmail SMTP ----------
-def _send_via_smtp(smtp_cfg, brevo_settings, to_address, subject, text):
+def _send_via_smtp(to_address, subject, text, attachments=()):
+    cfg = _smtp_settings()
     msg = EmailMessage()
-    sender_name = brevo_settings.get("sender_name", "").strip()
-    msg["From"] = f"{sender_name} <{smtp_cfg['user']}>" if sender_name else smtp_cfg["user"]
+    msg["From"] = f"{cfg['sender_name']} <{cfg['user']}>" if cfg["sender_name"] else cfg["user"]
     msg["To"] = to_address
     msg["Subject"] = subject
     msg.set_content(text)
-
+    for item in attachments:
+        maintype, subtype = item.mime()
+        msg.add_attachment(item.data, maintype=maintype, subtype=subtype, filename=item.filename)
     try:
-        if smtp_cfg["port"] == 465:
-            with smtplib.SMTP_SSL(smtp_cfg["host"], smtp_cfg["port"], timeout=TIMEOUT_SECONDS) as server:
-                server.login(smtp_cfg["user"], smtp_cfg["app_password"])
-                server.send_message(msg)
+        if cfg["port"] == 465:
+            server = smtplib.SMTP_SSL(cfg["host"], cfg["port"], timeout=TIMEOUT_SECONDS)
         else:
-            with smtplib.SMTP(smtp_cfg["host"], smtp_cfg["port"], timeout=TIMEOUT_SECONDS) as server:
+            server = smtplib.SMTP(cfg["host"], cfg["port"], timeout=TIMEOUT_SECONDS)
+        with server:
+            if cfg["port"] != 465:
                 server.ehlo()
                 server.starttls()
                 server.ehlo()
-                server.login(smtp_cfg["user"], smtp_cfg["app_password"])
-                server.send_message(msg)
-        return SendResult("sent", None, None)
-    except smtplib.SMTPAuthenticationError as err:
-        return SendResult(
-            "failed",
-            f"Gmail SMTP authentication failed (verify 2-Step Verification and 16-char App Password): {err}",
-        )
+            server.login(cfg["user"], cfg["app_password"])
+            server.send_message(msg)
+        return SendResult("sent")
+    except smtplib.SMTPAuthenticationError:
+        return SendResult("failed", "Gmail rejected the login. Check SMTP_USER and SMTP_APP_PASSWORD "
+                                    "in your .env (2-Step Verification must be on, and use an App Password)")
     except (smtplib.SMTPException, OSError) as err:
         return SendResult("failed", f"SMTP error: {err}")
 
 
-# ---------- Brevo HTTP ----------
+# ---------- Brevo REST API ----------
 def _api_base():
     # BREVO_API_BASE exists so the tests can point at a local fake server.
     return os.environ.get("BREVO_API_BASE", "https://api.brevo.com").rstrip("/")
@@ -150,19 +159,13 @@ def _api_base():
 def _call(settings, path, payload):
     """One Brevo API call (POST, JSON). Returns (http_status, parsed_json). Network problems raise OSError."""
     req = urllib.request.Request(
-        f"{_api_base()}{path}",
-        data=json.dumps(payload).encode("utf-8"),
-        method="POST",
-        headers={
-            "api-key": settings["api_key"],
-            "accept": "application/json",
-            "content-type": "application/json",
-        },
-    )
+        f"{_api_base()}{path}", data=json.dumps(payload).encode("utf-8"), method="POST",
+        headers={"api-key": settings["api_key"], "accept": "application/json",
+                 "content-type": "application/json"})
     try:
         with urllib.request.urlopen(req, timeout=TIMEOUT_SECONDS) as resp:
             status, raw = resp.status, resp.read()
-    except urllib.error.HTTPError as err:
+    except urllib.error.HTTPError as err:          # 4xx/5xx still carry a JSON error body
         status, raw = err.code, err.read()
     try:
         body = json.loads(raw.decode("utf-8") or "{}")
@@ -174,10 +177,9 @@ def _call(settings, path, payload):
 def _failure(status, body):
     code, message = body.get("code"), body.get("message")
     if status == 401:
-        return (
-            "Brevo rejected the request (401): check the API key in Email settings, or authorise this "
-            "computer's IP in Brevo > Security > Authorised IPs"
-        )
+        # Brevo also answers 401 when the key is fine but this computer's IP address is not authorised.
+        return ("Brevo rejected the request (401): check BREVO_API_KEY in your .env, or authorise this "
+                "computer's IP in Brevo > Security > Authorised IPs")
     if status == 402:
         return "Brevo says the account needs activation (402). Finish activating it in your Brevo account"
     if status == 429:
@@ -187,31 +189,36 @@ def _failure(status, body):
     return f"Brevo returned HTTP {status}"
 
 
-# ---------- public API ----------
-def send_email(to_address, subject, text):
-    """Send one plain-text email via Gmail SMTP or Brevo. Never raises: errors return failed SendResult."""
-    brevo_settings = load_settings()
-    smtp_cfg = _smtp_settings()
-
-    if _is_smtp_configured(smtp_cfg):
-        return _send_via_smtp(smtp_cfg, brevo_settings, to_address, subject, text)
-
-    if not bool(brevo_settings["api_key"] and brevo_settings["sender_email"]):
-        return SendResult("failed", "Email provider is not configured")
-
-    sender = {"email": brevo_settings["sender_email"]}
-    if brevo_settings["sender_name"]:
-        sender["name"] = brevo_settings["sender_name"]
-    payload = {
-        "sender": sender,
-        "to": [{"email": to_address}],
-        "subject": subject,
-        "textContent": text,
-    }
+def _send_via_brevo(to_address, subject, text, attachments=()):
+    settings = _brevo_settings()
+    sender = {"email": settings["sender_email"]}
+    if settings["sender_name"]:
+        sender["name"] = settings["sender_name"]
+    payload = {"sender": sender, "to": [{"email": to_address}], "subject": subject, "textContent": text}
+    if attachments:                                 # Brevo wants each file as base64 text plus its name
+        payload["attachment"] = [{"name": a.filename, "content": base64.b64encode(a.data).decode("ascii")}
+                                 for a in attachments]
     try:
-        status, body = _call(brevo_settings, "/v3/smtp/email", payload)
-    except OSError as err:
+        status, body = _call(settings, "/v3/smtp/email", payload)
+    except OSError as err:                          # DNS, refused, timeout, TLS...
         return SendResult("failed", f"Network error: {err}")
     if status not in (200, 201):
         return SendResult("failed", _failure(status, body))
     return SendResult("sent", None, body.get("messageId"))
+
+
+# ---------- public API ----------
+def send_email(to_address, subject, text, attachments=()):
+    """Send one email (plain-text body, optional Attachment files) with the active provider.
+
+    Never raises: problems come back as a failed SendResult whose `reason` is for the server log only.
+    """
+    provider = active_provider()
+    try:
+        if provider == "brevo":
+            return _send_via_brevo(to_address, subject, text, attachments)
+        if provider == "smtp":
+            return _send_via_smtp(to_address, subject, text, attachments)
+    except Exception as err:                        # last safety net: a bug must not escape as a crash
+        return SendResult("failed", f"Unexpected error: {type(err).__name__}: {err}")
+    return SendResult("failed", "Email provider is not configured")

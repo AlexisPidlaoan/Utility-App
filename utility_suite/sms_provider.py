@@ -1,7 +1,7 @@
 """Real SMS delivery through Twilio's REST API (standard library only, no extra package).
 
-Credentials come from environment variables or from `sms_settings.json` (written by the GUI's
-"SMS settings" dialog). Environment variables win. Nothing is sent for real until all of these exist:
+Credentials come only from the `.env` file (environment variables) and are never shown in the
+application. Nothing is sent for real until all of these exist:
 
     TWILIO_ACCOUNT_SID           starts with AC...
     TWILIO_AUTH_TOKEN
@@ -20,9 +20,6 @@ import urllib.parse
 import urllib.request
 from dataclasses import dataclass
 
-from config import BASE_DIR
-
-SETTINGS_FILE = os.path.join(BASE_DIR, "sms_settings.json")
 TIMEOUT_SECONDS = 15
 
 KEYS = ("account_sid", "auth_token", "from_number", "messaging_service_sid")
@@ -49,43 +46,10 @@ class SendResult:
     provider_id: str = None         # Twilio message SID (SM...), used to look the status up later
 
 
-# ---------- settings ----------
-def settings_path():
-    return os.environ.get("SMS_SETTINGS_FILE", SETTINGS_FILE)
-
-
-def _read_file():
-    try:
-        with open(settings_path(), encoding="utf-8") as f:
-            data = json.load(f)
-    except (OSError, ValueError):
-        return {}
-    return data if isinstance(data, dict) else {}
-
-
+# ---------- settings (environment only) ----------
 def load_settings():
-    """Merged settings: file first, then environment variables on top."""
-    data = _read_file()
-    values = {key: str(data.get(key) or "").strip() for key in KEYS}
-    for key, env_name in ENV_NAMES.items():
-        if os.environ.get(env_name, "").strip():
-            values[key] = os.environ[env_name].strip()
-    return values
-
-
-def save_settings(values):
-    """Write the settings file readable by the owner only (it holds the auth token)."""
-    clean = {key: str(values.get(key) or "").strip() for key in KEYS}
-    fd = os.open(settings_path(), os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
-    with os.fdopen(fd, "w", encoding="utf-8") as f:
-        json.dump(clean, f, indent=2)
-
-
-def clear_settings():
-    try:
-        os.remove(settings_path())
-    except FileNotFoundError:
-        pass
+    """The Twilio values from the environment (loaded from .env by env.load_env())."""
+    return {key: os.environ.get(env_name, "").strip() for key, env_name in ENV_NAMES.items()}
 
 
 def is_configured(settings=None):
@@ -121,7 +85,7 @@ def _call(settings, method, path, form=None):
 def _failure(status, body):
     code, message = body.get("code"), body.get("message")
     if status == 401:
-        return "Twilio rejected the Account SID / Auth Token (check SMS settings)"
+        return "Twilio rejected the Account SID / Auth Token (check TWILIO_ACCOUNT_SID and TWILIO_AUTH_TOKEN in your .env)"
     if message:
         return f"Twilio error {code}: {message}" if code else f"Twilio error: {message}"
     return f"Twilio returned HTTP {status}"

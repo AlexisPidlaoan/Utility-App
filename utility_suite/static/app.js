@@ -14,12 +14,22 @@ function h(tag, props = {}, ...kids) {
   return el;
 }
 
+// What the user sees for anything technical (network down, server crash, unreadable reply).
+// Specific messages from the server are only for mistakes the user can fix (bad address, file too big...).
+const GENERIC_ERROR = 'An error occurred. Please try again later.';
+
 async function api(path, options = {}) {
-  const res = await fetch(path, { headers: { 'Content-Type': 'application/json' }, ...options });
+  // A FormData body (file upload) needs the browser to set its own multipart Content-Type.
+  const headers = options.body instanceof FormData ? {} : { 'Content-Type': 'application/json' };
+  let res;
+  try {
+    res = await fetch(path, { headers, ...options });
+  } catch (_err) { throw new Error(GENERIC_ERROR); }
   if (res.status === 401) { location.href = '/login'; throw new Error('Please sign in again'); }
   const isJson = (res.headers.get('content-type') || '').includes('application/json');
-  const data = isJson ? await res.json() : {};
-  if (!res.ok) throw new Error(data.error || `Request failed (${res.status})`);
+  let data = {};
+  try { data = isJson ? await res.json() : {}; } catch (_err) { throw new Error(GENERIC_ERROR); }
+  if (!res.ok) throw new Error(res.status >= 500 ? GENERIC_ERROR : (data.error || GENERIC_ERROR));
   return data;
 }
 
@@ -219,7 +229,7 @@ $('smsForm').addEventListener('submit', async e => {
       body: JSON.stringify({ recipient: $('smsTo').value, message: $('smsBody').value })
     });
     const ok = data.status === 'delivered';
-    show('smsMsg', ok ? `Delivered to ${data.recipient}` : `Failed: ${data.failure_reason}`, ok);
+    show('smsMsg', ok ? `Delivered to ${data.recipient}` : `Failed: ${data.failure_reason || GENERIC_ERROR}`, ok);
     await Promise.all([loadLog(), refreshStats()]);
   } catch (err) { show('smsMsg', err.message, false); }
 });
@@ -243,12 +253,30 @@ function updateEmailCounter() {
 }
 $('emailBody').addEventListener('input', updateEmailCounter);
 
+// Same limits as the server (routes/mailer.py), checked here only to save an upload. The server decides.
+const MAX_FILES = 5, MAX_TOTAL_BYTES = 10 * 1024 * 1024;
+const FILES_HINT = 'Up to 5 files, 10 MB in total: documents, images, archives, audio or video. Programs and scripts (.exe, .js, .bat...) cannot be sent.';
+const fmtSize = n => n >= 1048576 ? `${(n / 1048576).toFixed(1)} MB` : `${Math.max(1, Math.round(n / 1024))} KB`;
+
+function checkEmailFiles() {
+  const files = [...$('emailFiles').files];
+  const total = files.reduce((sum, f) => sum + f.size, 0);
+  let problem = '';
+  if (files.length > MAX_FILES) problem = `You can attach up to ${MAX_FILES} files.`;
+  else if (total > MAX_TOTAL_BYTES) problem = 'The files are over 10 MB in total.';
+  $('emailFilesHint').textContent = problem || (files.length
+    ? `${files.length} file(s), ${fmtSize(total)}: ${files.map(f => f.name).join(', ')}`
+    : FILES_HINT);
+  return problem;
+}
+$('emailFiles').addEventListener('change', checkEmailFiles);
+
 async function loadEmails() {
   const status = $('emailFilter').value;
   const data = await api('/api/email' + (status ? `?status=${encodeURIComponent(status)}` : ''));
   $('emailMode').textContent = data.mode === 'live'
-    ? `Mode: LIVE. Emails are really sent through Brevo (${data.sent_today} of ${data.daily_limit} real emails used today).`
-    : 'Mode: SIMULATED. No real email is sent until the server has Brevo settings (BREVO_API_KEY and BREVO_SENDER_EMAIL).';
+    ? `Mode: LIVE. Emails are really sent through ${data.provider_label} (${data.sent_today} of ${data.daily_limit} real emails used today).`
+    : 'Mode: SIMULATED. No real email is sent until an email provider is set up in the server\'s .env file.';
   const rows = data.emails.map(m => h('tr', {},
     h('td', {}, String(m.id)),
     h('td', { class: 'nowrap' }, m.recipient),
@@ -256,24 +284,32 @@ async function loadEmails() {
     h('td', {}, h('span', { class: 'badge ' + m.status }, m.status)),
     h('td', {}, m.provider),
     h('td', { class: 'nowrap' }, fmtTime(m.queued_at)),
+    h('td', { class: 'clip', title: m.attachments.map(a => a.filename).join(', ') },
+      m.attachments.map(a => a.filename).join(', ')),
     h('td', {}, m.failure_reason || '')));
-  fillRows($('emailRows'), rows, 7, 'No emails yet.');
+  fillRows($('emailRows'), rows, 8, 'No emails yet.');
 }
 
 $('emailForm').addEventListener('submit', async e => {
   e.preventDefault();
+  const problem = checkEmailFiles();
+  if (problem) { show('emailMsg', problem, false); return; }
   try {
-    const data = await api('/api/email/send', {
-      method: 'POST',
-      body: JSON.stringify({ recipient: $('emailTo').value, subject: $('emailSubject').value, message: $('emailBody').value })
-    });
+    const form = new FormData();                       // multipart, so files can travel with the text
+    form.append('recipient', $('emailTo').value);
+    form.append('subject', $('emailSubject').value);
+    form.append('message', $('emailBody').value);
+    for (const file of $('emailFiles').files) form.append('attachments', file);
+    const data = await api('/api/email/send', { method: 'POST', body: form });
     if (data.status === 'failed') {
-      show('emailMsg', `Failed: ${data.failure_reason}`, false);
+      show('emailMsg', data.failure_reason || GENERIC_ERROR, false);
     } else {
-      show('emailMsg', data.status === 'sent' ? `Sent to ${data.recipient} (accepted by Brevo)`
+      show('emailMsg', data.status === 'sent' ? `Sent to ${data.recipient} (accepted by the email provider)`
                                               : `Simulated: logged for ${data.recipient}, nothing was sent`, true);
       $('emailSubject').value = '';
       $('emailBody').value = '';
+      $('emailFiles').value = '';
+      checkEmailFiles();
       updateEmailCounter();
     }
     await loadEmails();

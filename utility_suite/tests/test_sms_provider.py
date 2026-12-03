@@ -70,16 +70,16 @@ class SmsProviderTests(unittest.TestCase):
         self.saved = dict(os.environ)
         for name in sms_provider.ENV_NAMES.values():
             os.environ.pop(name, None)
-        os.environ["SMS_SETTINGS_FILE"] = os.path.join(self.tmp, "sms_settings.json")
         os.environ["TWILIO_API_BASE"] = f"http://127.0.0.1:{self.server.server_port}"
-        sms_provider.clear_settings()
 
     def tearDown(self):
         os.environ.clear()
         os.environ.update(self.saved)
 
-    def configure(self):
-        sms_provider.save_settings({"account_sid": SID, "auth_token": TOKEN, "from_number": "+15005550006"})
+    def configure(self, **overrides):
+        """Credentials come only from the environment (the app fills it from .env)."""
+        values = {"TWILIO_ACCOUNT_SID": SID, "TWILIO_AUTH_TOKEN": TOKEN, "TWILIO_FROM_NUMBER": "+15005550006"}
+        os.environ.update({**values, **overrides})
 
     # ----- settings -----
     def test_not_configured_by_default(self):
@@ -87,16 +87,20 @@ class SmsProviderTests(unittest.TestCase):
         self.assertEqual(sms_provider.send_sms("+639171234567", "hi").status, "failed")
         self.assertEqual(FakeTwilio.calls, [])
 
-    def test_settings_file_is_private_and_env_overrides_it(self):
+    def test_values_come_only_from_the_environment(self):
         self.configure()
         self.assertTrue(sms_provider.is_configured())
-        if os.name == "posix":
-            self.assertEqual(os.stat(sms_provider.settings_path()).st_mode & 0o777, 0o600)
-        os.environ["TWILIO_FROM_NUMBER"] = "+15005550001"
-        self.assertEqual(sms_provider.load_settings()["from_number"], "+15005550001")
+        self.assertEqual(sms_provider.load_settings()["from_number"], "+15005550006")
+        for name in sms_provider.ENV_NAMES.values():
+            os.environ.pop(name, None)
+        self.assertFalse(sms_provider.is_configured())
+
+    def test_the_app_has_no_way_to_save_secrets_to_a_file(self):
+        for name in ("save_settings", "clear_settings", "settings_path"):
+            self.assertFalse(hasattr(sms_provider, name), name)
 
     def test_messaging_service_can_replace_from_number(self):
-        sms_provider.save_settings({"account_sid": SID, "auth_token": TOKEN, "messaging_service_sid": "MG" + "2" * 32})
+        self.configure(TWILIO_FROM_NUMBER="", TWILIO_MESSAGING_SERVICE_SID="MG" + "2" * 32)
         sms_provider.send_sms("+639171234567", "hi")
         self.assertEqual(FakeTwilio.calls[0][2]["MessagingServiceSid"], "MG" + "2" * 32)
         self.assertNotIn("From", FakeTwilio.calls[0][2])
@@ -119,7 +123,7 @@ class SmsProviderTests(unittest.TestCase):
         self.assertIn("21211", result.reason)
 
     def test_wrong_credentials_give_a_clear_reason_and_no_token_leak(self):
-        sms_provider.save_settings({"account_sid": SID, "auth_token": "wrong", "from_number": "+15005550006"})
+        self.configure(TWILIO_AUTH_TOKEN="wrong")
         result = sms_provider.send_sms("+639171234567", "x")
         self.assertEqual(result.status, "failed")
         self.assertIn("Auth Token", result.reason)
@@ -179,13 +183,16 @@ class DispatchTests(unittest.TestCase):
         self.assertIsNotNone(row["sent_at"])
         self.assertIsNone(row["finished_at"])
 
-    def test_failed_real_send_is_logged_with_reason(self):
+    def test_failed_real_send_shows_a_generic_reason_and_logs_the_detail(self):
+        from errors import GENERIC_ERROR
         from routes import messaging
         self.configure()
-        messaging.dispatch_message(self.db, 1, "+639170009999", "hi")
+        with self.assertLogs("utility_suite", level="WARNING") as logged:
+            messaging.dispatch_message(self.db, 1, "+639170009999", "hi")
         row = self.row()
         self.assertEqual(row["status"], "failed")
-        self.assertIn("21211", row["failure_reason"])
+        self.assertEqual(row["failure_reason"], GENERIC_ERROR)
+        self.assertIn("21211", "\n".join(logged.output))
 
     def test_bulk_style_sends_never_reach_twilio(self):
         from routes import messaging
@@ -225,7 +232,6 @@ class DispatchTests(unittest.TestCase):
 
 class RouteTests(unittest.TestCase):
     def test_send_route_reports_provider_and_refresh_needs_config(self):
-        os.environ["SMS_SETTINGS_FILE"] = os.path.join(tempfile.mkdtemp(), "none.json")
         for name in sms_provider.ENV_NAMES.values():
             os.environ.pop(name, None)
         app = create_app({"DATABASE": os.path.join(tempfile.mkdtemp(), "r.db"),

@@ -6,5 +6,6 @@ venv/
 utility_suite.db
 utility_suite.db.legacy-*
 .secret_key
-sms_settings.json
+.env
 email_settings.json
+sms_settings.json

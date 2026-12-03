@@ -1,4 +1,7 @@
-"""Login and registration screen. Passwords are checked with security.py (PBKDF2 + salt)."""
+"""Login and registration screen: one card in the middle of the window.
+
+Passwords are checked with security.py (PBKDF2 + salt); this file only draws the screen.
+"""
 import sqlite3
 import tkinter as tk
 from tkinter import ttk
@@ -6,35 +9,47 @@ from tkinter import ttk
 from routes.auth import MAX_PASSWORD_LENGTH, MIN_PASSWORD_LENGTH, USERNAME_RE
 from security import DUMMY_HASH, hash_password, verify_password
 
+from . import theme
+
 
 class LoginFrame(ttk.Frame):
     def __init__(self, master, db, on_success):
-        super().__init__(master, padding=30)
+        super().__init__(master)
         self.db, self.on_success = db, on_success
         self.username, self.password = tk.StringVar(), tk.StringVar()
+        self.show_password = tk.BooleanVar(value=False)
 
-        ttk.Label(self, text="Utility Suite", font=("Segoe UI", 20, "bold")).grid(
-            row=0, column=0, columnspan=2, pady=(0, 4))
-        ttk.Label(self, text="Log in or create an account").grid(row=1, column=0, columnspan=2, pady=(0, 16))
+        # place() with relx/rely 0.5 keeps the card in the exact centre, even when the window is resized
+        card = ttk.Frame(self, style="Card.TFrame", padding=(44, 36))
+        card.place(relx=0.5, rely=0.5, anchor="center")
+        self.card = card
 
-        ttk.Label(self, text="Username").grid(row=2, column=0, sticky="e", padx=6, pady=4)
-        self.user_entry = ttk.Entry(self, textvariable=self.username, width=28)
-        self.user_entry.grid(row=2, column=1, pady=4)
-        ttk.Label(self, text="Password").grid(row=3, column=0, sticky="e", padx=6, pady=4)
-        pw_entry = ttk.Entry(self, textvariable=self.password, show="*", width=28)
-        pw_entry.grid(row=3, column=1, pady=4)
+        tk.Label(card, text="U", bg=theme.ACCENT, fg="white", font=theme.font(20, "bold"),
+                 width=3, height=1).pack(pady=(0, 14))
+        ttk.Label(card, text="Utility Suite", style="CardTitle.TLabel").pack()
+        ttk.Label(card, text="Sign in, or create an account", style="CardMuted.TLabel").pack(pady=(2, 22))
 
-        buttons = ttk.Frame(self)
-        buttons.grid(row=4, column=0, columnspan=2, pady=16)
-        ttk.Button(buttons, text="Log in", command=self.login).pack(side="left", padx=6)
-        ttk.Button(buttons, text="Register", command=self.register).pack(side="left", padx=6)
+        ttk.Label(card, text="Username", style="Card.TLabel").pack(anchor="w")
+        self.user_entry = ttk.Entry(card, textvariable=self.username, width=34)
+        self.user_entry.pack(fill="x", pady=(3, 12))
+        ttk.Label(card, text="Password", style="Card.TLabel").pack(anchor="w")
+        self.pw_entry = ttk.Entry(card, textvariable=self.password, show="\u2022", width=34)
+        self.pw_entry.pack(fill="x", pady=(3, 6))
+        ttk.Checkbutton(card, text="Show password", variable=self.show_password, style="Card.TCheckbutton",
+                        command=self.toggle_password).pack(anchor="w")
 
-        self.error = ttk.Label(self, foreground="#b00020", wraplength=300)
-        self.error.grid(row=5, column=0, columnspan=2)
+        ttk.Button(card, text="Log in", style="Accent.TButton", command=self.login).pack(fill="x", pady=(18, 8))
+        ttk.Button(card, text="Create account", command=self.register).pack(fill="x")
+
+        self.error = ttk.Label(card, style="CardError.TLabel", wraplength=300, justify="center")
+        self.error.pack(pady=(12, 0))
 
         self.user_entry.focus()
-        for widget in (self.user_entry, pw_entry):
+        for widget in (self.user_entry, self.pw_entry):
             widget.bind("<Return>", lambda _e: self.login())
+
+    def toggle_password(self):
+        self.pw_entry.configure(show="" if self.show_password.get() else "\u2022")
 
     def _credentials(self):
         return self.username.get().strip(), self.password.get()

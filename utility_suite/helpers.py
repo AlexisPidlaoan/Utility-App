@@ -3,6 +3,8 @@ from functools import wraps
 
 from flask import jsonify, redirect, request, session, url_for
 
+from errors import GENERIC_ERROR  # noqa: F401  (re-exported for the route modules)
+
 
 def json_body():
     """The request's JSON body as a dict (an empty dict if it is missing or not an object)."""

@@ -209,6 +209,13 @@
           <textarea id="emailBody" rows="6" maxlength="5000" required></textarea>
           <div class="hint" id="emailCounter">0/5000 characters (plain text)</div>
         </div>
+        <div class="field" style="margin-bottom:12px">
+          <label for="emailFiles">Attachments (optional)</label>
+          <input id="emailFiles" type="file" multiple
+                 accept=".pdf,.doc,.docx,.xls,.xlsx,.xlsm,.ppt,.pptx,.odt,.ods,.rtf,.txt,.csv,.xml,.ics,.html,.htm,.png,.jpg,.jpeg,.gif,.bmp,.tif,.tiff,.eps,.zip,.tar,.mp3,.m4a,.wav,.ogg,.flac,.mp4,.mov,.avi,.mkv,.mpg,.mpeg,.wmv">
+          <div class="hint" id="emailFilesHint">Up to 5 files, 10 MB in total: documents, images, archives, audio or video.
+            Programs and scripts (.exe, .js, .bat...) cannot be sent.</div>
+        </div>
         <button type="submit">Send email</button>
         <div class="msg" id="emailMsg" role="status"></div>
       </form>
@@ -226,11 +233,11 @@
           <option value="queued">Queued</option>
         </select>
         <button class="secondary small" id="refreshEmails">Refresh</button>
-        <span class="hint">"Sent" means Brevo accepted the email; it can still land in spam.</span>
+        <span class="hint">"Sent" means the email provider accepted it; it can still land in spam.</span>
       </div>
       <div class="table-scroll">
         <table>
-          <thead><tr><th>#</th><th>Recipient</th><th>Subject</th><th>Status</th><th>Via</th><th>Queued</th><th>Reason</th></tr></thead>
+          <thead><tr><th>#</th><th>Recipient</th><th>Subject</th><th>Status</th><th>Via</th><th>Queued</th><th>Files</th><th>Reason</th></tr></thead>
           <tbody id="emailRows"></tbody>
         </table>
       </div>

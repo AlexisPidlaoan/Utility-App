@@ -106,7 +106,8 @@ a { color: var(--accent); }
 @media (max-width: 800px) { .split { grid-template-columns: 1fr; } }
 
 /* Login page */
-.auth { max-width: 380px; margin: 9vh auto 0; }
+.auth { max-width: 380px; margin: 0 auto; min-height: 90vh; display: flex; flex-direction: column;
+        justify-content: center; }   /* login card in the middle of the page */
 .auth .card { padding: 26px; }
 .auth h1 { font-size: 1.3rem; margin: 0 0 4px; }
 .auth p.sub { color: var(--muted); margin: 0 0 18px; font-size: .92rem; }

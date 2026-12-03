@@ -5,7 +5,7 @@ from tkinter import filedialog, messagebox, ttk
 
 from routes import fake_data as fd
 
-from ..widgets import make_table, set_columns
+from ..widgets import add_row, make_table, set_columns
 from .base import BaseTab
 
 PICKER_COLUMNS = 4                      # checkboxes per row (16 fields -> 4 rows)
@@ -30,7 +30,7 @@ class FakeDataTab(BaseTab):
         ttk.Label(top, text="Locale").pack(side="left", padx=(12, 4))
         ttk.Combobox(top, textvariable=self.locale, values=list(fd.LOCALES), width=8,
                      state="readonly").pack(side="left")
-        ttk.Button(top, text="Generate and save", command=self.generate).pack(side="left", padx=10)
+        ttk.Button(top, text="Generate and save", style="Accent.TButton", command=self.generate).pack(side="left", padx=10)
         ttk.Button(top, text="Export CSV", command=lambda: self.export("csv")).pack(side="left", padx=2)
         ttk.Button(top, text="Export JSON", command=lambda: self.export("json")).pack(side="left", padx=2)
         ttk.Button(top, text="Clear all", command=self.clear).pack(side="left", padx=2)
@@ -106,7 +106,7 @@ class FakeDataTab(BaseTab):
         columns = fd.used_fields(rows)              # show only the columns that hold data
         set_columns(self.tree, [(f, fd.FIELD_LABELS[f]) for f in columns], COLUMN_WIDTHS)
         for r in rows:
-            self.tree.insert("", "end", values=["" if r[f] is None else r[f] for f in columns])
+            add_row(self.tree, ["" if r[f] is None else r[f] for f in columns])
         self.total.set(f"{total} stored (showing latest {min(total, fd.LIST_LIMIT)})")
 
     def export(self, fmt):

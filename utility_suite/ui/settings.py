@@ -6,5 +6,5 @@ PORT = 5000
 BASE_URL = f"http://{HOST}:{PORT}"
 
 WINDOW_TITLE = "Developer & Admin Utility Suite"
-WINDOW_SIZE = "1000x620"
-MIN_SIZE = (820, 520)
+WINDOW_SIZE = "1120x740"
+MIN_SIZE = (960, 640)

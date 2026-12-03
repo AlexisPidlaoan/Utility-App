@@ -1,16 +1,12 @@
-"""3B.2  SMS & Messaging tab: real single send (Twilio), simulated bulk send, message log."""
+"""3B.2  SMS & Messaging tab: real single send (Twilio, set up in .env), simulated bulk send, message log."""
 import tkinter as tk
 from tkinter import messagebox, ttk
 
 import sms_provider
 from routes import messaging as msg
 
-from ..settings_dialog import ask_settings
-from ..sms_settings import SmsSettingsDialog
-from ..widgets import Worker, make_table
+from ..widgets import Worker, add_row, make_table, save_csv
 from .base import BaseTab
-
-GREEN, AMBER = "#15803d", "#a16207"
 
 
 class SmsTab(BaseTab):
@@ -21,35 +17,33 @@ class SmsTab(BaseTab):
         self.recipient, self.filter = tk.StringVar(), tk.StringVar(value="all")
         self.counter, self.result, self.mode_text = tk.StringVar(), tk.StringVar(), tk.StringVar()
 
-        mode_bar = ttk.Frame(self)
-        mode_bar.pack(fill="x", pady=(0, 6))
-        self.mode_label = ttk.Label(mode_bar, textvariable=self.mode_text, font=("Segoe UI", 9, "bold"))
-        self.mode_label.pack(side="left", padx=4)
-        ttk.Button(mode_bar, text="SMS settings...", command=self.open_settings).pack(side="right")
+        self.mode_label = ttk.Label(self, textvariable=self.mode_text)
+        self.mode_label.pack(anchor="w", padx=4, pady=(0, 8))
 
         form = ttk.Frame(self)
         form.pack(fill="x")
         ttk.Label(form, text="Mobile number").grid(row=0, column=0, sticky="e", padx=4, pady=3)
         ttk.Entry(form, textvariable=self.recipient, width=24).grid(row=0, column=1, sticky="w")
-        ttk.Label(form, text="e.g. 09171234567 or +639171234567").grid(row=0, column=2, sticky="w", padx=8)
+        ttk.Label(form, text="e.g. 09171234567 or +639171234567", style="Muted.TLabel").grid(
+            row=0, column=2, sticky="w", padx=8)
         ttk.Label(form, text="Message").grid(row=1, column=0, sticky="ne", padx=4, pady=3)
         self.body = tk.Text(form, width=60, height=4, wrap="word")
         self.body.grid(row=1, column=1, columnspan=2, sticky="we")
         self.body.bind("<KeyRelease>", lambda _e: self.update_counter())
-        ttk.Label(form, textvariable=self.counter).grid(row=2, column=1, sticky="w")
+        ttk.Label(form, textvariable=self.counter, style="Muted.TLabel").grid(row=2, column=1, sticky="w")
         ttk.Label(form, text="Bulk placeholders: {first_name} {last_name} {name}",
-                  foreground="#6b7280").grid(row=2, column=2, sticky="w", padx=8)
+                  style="Muted.TLabel").grid(row=2, column=2, sticky="w", padx=8)
         form.columnconfigure(2, weight=1)
 
         actions = ttk.Frame(self)
-        actions.pack(fill="x", pady=6)
-        self.send_btn = ttk.Button(actions, text="Send", command=self.send)
+        actions.pack(fill="x", pady=8)
+        self.send_btn = ttk.Button(actions, text="Send", style="Accent.TButton", command=self.send)
         self.bulk_btn = ttk.Button(actions, text=f"Bulk send (simulated) to latest {msg.BULK_LIMIT} contacts",
                                    command=self.bulk)
         self.check_btn = ttk.Button(actions, text="Check delivery status", command=self.check_status)
         for button in (self.send_btn, self.bulk_btn, self.check_btn):
             button.pack(side="left", padx=4)
-        ttk.Label(actions, textvariable=self.result).pack(side="left", padx=10)
+        ttk.Label(actions, textvariable=self.result, style="Muted.TLabel").pack(side="left", padx=10)
 
         log_bar = ttk.Frame(self)
         log_bar.pack(fill="x")
@@ -59,11 +53,12 @@ class SmsTab(BaseTab):
         box.pack(side="left")
         box.bind("<<ComboboxSelected>>", lambda _e: self.refresh())
         ttk.Button(log_bar, text="Refresh", command=self.refresh).pack(side="left", padx=6)
+        ttk.Button(log_bar, text="Export CSV", command=self.export).pack(side="right", padx=4)
 
         columns = [("id", "#"), ("to", "Recipient"), ("status", "Status"), ("via", "Via"), ("seg", "Parts"),
                    ("body", "Message"), ("reason", "Failure reason"), ("time", "Queued")]
         table, self.tree = make_table(self, columns, [40, 120, 80, 80, 50, 260, 200, 140])
-        table.pack(fill="both", expand=True, pady=6)
+        table.pack(fill="both", expand=True, pady=8)
         self.update_mode()
         self.update_counter()
         self.refresh()
@@ -80,13 +75,9 @@ class SmsTab(BaseTab):
     def update_mode(self):
         live = sms_provider.is_configured()
         self.mode_text.set("Mode: LIVE. Messages are really sent through Twilio." if live else
-                           "Mode: SIMULATED. No real text is sent until you add Twilio settings.")
-        self.mode_label.configure(foreground=GREEN if live else AMBER)
+                           "Mode: SIMULATED. No real text is sent: Twilio is not set up in the .env file.")
+        self.mode_label.configure(style="Good.TLabel" if live else "Warn.TLabel")
         self.check_btn.state(["!disabled"] if live else ["disabled"])
-
-    def open_settings(self):
-        if ask_settings(self, SmsSettingsDialog):
-            self.update_mode()
 
     def _busy(self, busy, text=None):
         for button in (self.send_btn, self.bulk_btn, self.check_btn):
@@ -168,6 +159,16 @@ class SmsTab(BaseTab):
         self._run(lambda db: msg.refresh_statuses(db, user_id),
                   lambda n: self.result.set(f"{n} message(s) updated"), "Checking with Twilio...")
 
+    def export(self):
+        rows = self.db.execute(
+            "SELECT recipient, message_body, status, provider, segments, failure_reason, queued_at "
+            "FROM message_logs WHERE user_id = ? ORDER BY id", (self.user_id,)).fetchall()
+        if not rows:
+            messagebox.showinfo("Nothing to export", "There are no messages yet.")
+            return
+        save_csv(self, "sms_log.csv",
+                 ["Recipient", "Message", "Status", "Via", "Parts", "Failure reason", "Queued"], rows)
+
     def refresh(self):
         self.tree.delete(*self.tree.get_children())
         query = ("SELECT id, recipient, message_body, segments, status, failure_reason, queued_at, provider "
@@ -177,9 +178,8 @@ class SmsTab(BaseTab):
             query += " AND status = ?"
             params.append(self.filter.get())
         for r in self.db.execute(query + " ORDER BY id DESC LIMIT 100", params):
-            self.tree.insert("", "end", values=(r["id"], r["recipient"], r["status"], r["provider"],
-                                                r["segments"], r["message_body"],
-                                                r["failure_reason"] or "", r["queued_at"]))
+            add_row(self.tree, (r["id"], r["recipient"], r["status"], r["provider"], r["segments"],
+                                r["message_body"], r["failure_reason"] or "", r["queued_at"]), r["status"])
 
     def shutdown(self):
         if self.worker is not None and self.worker.is_running():

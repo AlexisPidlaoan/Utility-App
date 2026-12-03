@@ -12,6 +12,7 @@ from flask import Blueprint, jsonify, request
 
 import sms_provider
 from database import get_db
+from errors import GENERIC_ERROR, log
 from helpers import api_error, current_user_id, json_body, login_required
 
 bp = Blueprint("messaging", __name__)
@@ -93,12 +94,16 @@ def dispatch_message(db, user_id, number, body, live=True):
         message_id = cur.lastrowid
         db.commit()            # free the write lock: the network call below can take seconds
         result = sms_provider.send_sms(number, body)
+        reason = None
+        if result.status == "failed":               # the real cause goes to the server log, not to the user
+            log.warning("SMS %s to %s failed: %s", message_id, number, result.reason)
+            reason = GENERIC_ERROR
         db.execute(
             "UPDATE message_logs SET status = ?, failure_reason = ?, provider_id = ?, "
             "sent_at = CASE WHEN ? = 'failed' THEN NULL ELSE CURRENT_TIMESTAMP END, "
             "finished_at = CASE WHEN ? = 'sent' THEN NULL ELSE CURRENT_TIMESTAMP END WHERE id = ?",
-            (result.status, result.reason, result.provider_id, result.status, result.status, message_id))
-        return result.status, result.reason
+            (result.status, reason, result.provider_id, result.status, result.status, message_id))
+        return result.status, reason
 
     cur = db.execute(
         "INSERT INTO message_logs (user_id, recipient, message_body, segments, status) "
@@ -124,9 +129,13 @@ def refresh_statuses(db, user_id):
         result = sms_provider.fetch_status(row["provider_id"])
         if result is None or result.status == "sent":
             continue
+        reason = None
+        if result.status == "failed":
+            log.warning("SMS %s failed at the carrier: %s", row["id"], result.reason)
+            reason = GENERIC_ERROR
         db.execute("UPDATE message_logs SET status = ?, failure_reason = ?, "
                    "finished_at = CURRENT_TIMESTAMP WHERE id = ?",
-                   (result.status, result.reason, row["id"]))
+                   (result.status, reason, row["id"]))
         changed += 1
     db.commit()
     return changed

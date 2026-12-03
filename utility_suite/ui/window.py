@@ -2,7 +2,7 @@
 import tkinter as tk
 from tkinter import messagebox
 
-from . import settings
+from . import settings, theme
 from .db import connect
 from .login import LoginFrame
 from .main_frame import MainFrame
@@ -12,6 +12,7 @@ from .server import start_redirect_server
 class App(tk.Tk):
     def __init__(self):
         super().__init__()
+        theme.apply(self)
         self.title(settings.WINDOW_TITLE)
         self.geometry(settings.WINDOW_SIZE)
         self.minsize(*settings.MIN_SIZE)

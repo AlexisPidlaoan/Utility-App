@@ -6,14 +6,20 @@ from tkinter import messagebox, ttk
 from routes import shortener as sh
 
 from ..settings import BASE_URL
-from ..widgets import make_table
+from ..widgets import add_row, make_table
 from .base import BaseTab
+
+
+def like_pattern(text):
+    """Turn what the user typed into a LIKE pattern that matches it literally ('%' and '_' are not wildcards)."""
+    return "%" + text.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_") + "%"
 
 
 class ShortenerTab(BaseTab):
     def __init__(self, master, db, user_id, on_change):
         super().__init__(master, db, user_id, on_change)
         self.url, self.alias, self.mode = tk.StringVar(), tk.StringVar(), tk.StringVar(value="base62")
+        self.search, self.count_text = tk.StringVar(), tk.StringVar()
 
         form = ttk.Frame(self)
         form.pack(fill="x")
@@ -24,13 +30,21 @@ class ShortenerTab(BaseTab):
         ttk.Label(form, text="Code type").grid(row=1, column=2, sticky="e", padx=4)
         ttk.Combobox(form, textvariable=self.mode, values=sh.CODE_MODES, width=10,
                      state="readonly").grid(row=1, column=3, sticky="w")
-        ttk.Button(form, text="Shorten", command=self.shorten).grid(row=1, column=4, padx=8)
+        ttk.Button(form, text="Shorten", style="Accent.TButton", command=self.shorten).grid(row=1, column=4, padx=8)
         form.columnconfigure(1, weight=1)
+
+        search_bar = ttk.Frame(self)
+        search_bar.pack(fill="x", pady=(10, 0))
+        ttk.Label(search_bar, text="Search").pack(side="left", padx=4)
+        ttk.Entry(search_bar, textvariable=self.search, width=34).pack(side="left")
+        ttk.Label(search_bar, text="by code or original URL", style="Muted.TLabel").pack(side="left", padx=8)
+        ttk.Label(search_bar, textvariable=self.count_text, style="Muted.TLabel").pack(side="right", padx=4)
+        self.search.trace_add("write", lambda *_args: self.refresh())
 
         columns = [("code", "Short code"), ("short", "Short URL"), ("original", "Original URL"),
                    ("clicks", "Clicks"), ("created", "Created")]
         table, self.tree = make_table(self, columns, [90, 190, 300, 60, 140])
-        table.pack(fill="both", expand=True, pady=10)
+        table.pack(fill="both", expand=True, pady=8)
 
         buttons = ttk.Frame(self)
         buttons.pack(fill="x")
@@ -72,12 +86,17 @@ class ShortenerTab(BaseTab):
 
     def refresh(self):
         self.tree.delete(*self.tree.get_children())
-        rows = self.db.execute(
-            "SELECT original_url, short_code, created_at, clicks FROM urls "
-            "WHERE user_id = ? ORDER BY id DESC LIMIT 200", (self.user_id,)).fetchall()
+        query, params = ("SELECT original_url, short_code, created_at, clicks FROM urls WHERE user_id = ?",
+                         [self.user_id])
+        text = self.search.get().strip()
+        if text:
+            query += " AND (short_code LIKE ? ESCAPE '\\' OR original_url LIKE ? ESCAPE '\\')"
+            params += [like_pattern(text)] * 2
+        rows = self.db.execute(query + " ORDER BY id DESC LIMIT 200", params).fetchall()
         for r in rows:
-            self.tree.insert("", "end", values=(r["short_code"], f"{BASE_URL}/{r['short_code']}",
-                                                r["original_url"], r["clicks"], r["created_at"]))
+            add_row(self.tree, (r["short_code"], f"{BASE_URL}/{r['short_code']}",
+                                r["original_url"], r["clicks"], r["created_at"]))
+        self.count_text.set(f"{len(rows)} link(s)" + (" found" if text else ""))
 
     def _selected_code(self):
         selection = self.tree.selection()
